@@ -1,14 +1,20 @@
 # Fly.io config — https://fly.io/docs/reference/configuration/
 #
 # Deploy:  fly launch --no-deploy   (accept this file)
-#          fly volumes create choy_data --size 1
-#          fly secrets set JWT_SECRET=... ADMIN_USERNAME=... ADMIN_PIN=...
+#          fly volumes create choy_data --size 1 --region sin
+#          fly secrets set JWT_SECRET=... ADMIN_PASSWORD=...
 #          fly deploy
 #
 # The volume keeps the SQLite database and uploads across deploys.
+# ADMIN_USERNAME lives in [env] below; ADMIN_PASSWORD is a secret so it is
+# never committed. See DEPLOYMENT.md for the full walkthrough.
 
 app = "choy-chat"
 primary_region = "sin"
+
+# One machine only. SQLite is a single-writer database on a single volume, so
+# scaling to multiple machines would corrupt it. Keep this at 1.
+
 
 [build]
   dockerfile = "Dockerfile"
@@ -16,14 +22,20 @@ primary_region = "sin"
 [env]
   NODE_ENV = "production"
   PORT = "3000"
+  DATA_DIR = "/data"
   DB_PATH = "/data/choy-chat.db"
   UPLOAD_DIR = "/data/uploads"
   GITHUB_REPO = "choyjiezdelivery-sketch/CHOY-CHAT"
   GITHUB_BRANCH = "main"
+  # Admin account. ADMIN_PASSWORD is a Fly secret, not set here.
+  ADMIN_USERNAME = "choy"
+  ADMIN_EMAIL = "choy@example.com"
 
 [[mounts]]
   source = "choy_data"
   destination = "/data"
+  # The volume is created once with `fly volumes create choy_data --size 1`.
+  # It survives deploys and restarts; the entrypoint chowns it to `node`.
 
 [http_service]
   internal_port = 3000
@@ -47,3 +59,4 @@ primary_region = "sin"
 [[vm]]
   size = "shared-cpu-1x"
   memory = "512mb"
+  # 512mb is enough for the app; better-sqlite3 is not memory hungry.
