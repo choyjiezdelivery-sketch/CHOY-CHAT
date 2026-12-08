@@ -56,8 +56,8 @@ the free plan, expect to re-seed after each restart.
    - `JWT_SECRET` — the generated secret
    - `NODE_ENV` — `production`
    - `ADMIN_USERNAME` — your username
-4. Open **Settings → Volumes**, add a volume mounted at `/app/data`.
-5. Set `DB_PATH=/app/data/choy-chat.db` and `UPLOAD_DIR=/app/data/uploads`.
+4. Open **Settings → Volumes**, add a volume mounted at `/data`.
+5. Set `DB_PATH=/data/choy-chat.db` and `UPLOAD_DIR=/data/uploads`.
 6. **Settings → Networking → Generate Domain** to get a public URL.
 
 ---
@@ -67,18 +67,46 @@ the free plan, expect to re-seed after each restart.
 ```bash
 # one-time
 curl -L https://fly.io/install.sh | sh
+export PATH="$HOME/.fly/bin:$PATH"
 fly auth login
 
 # in the repo
 fly launch --no-deploy          # accept the existing fly.toml
 fly volumes create choy_data --size 1 --region sin
 fly secrets set JWT_SECRET="$(node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))")"
-fly secrets set ADMIN_USERNAME=choy ADMIN_PIN=1234
+fly secrets set ADMIN_PASSWORD='<a strong password>'
 fly deploy
 ```
 
 `fly.toml` already sets `DB_PATH=/data/choy-chat.db`, mounts the volume at
 `/data`, forces HTTPS and health-checks `/api/ready`.
+
+### The volume-permissions trap
+
+Fly mounts a volume as **root:root**, but the app runs as the unprivileged
+`node` user. Without handling this, the first boot dies with
+`SQLITE_CANTOPEN` because it cannot create `/data/choy-chat.db`.
+
+`docker-entrypoint.sh` solves it: the container starts as root, `chown`s
+`/data` to `node`, then `exec gosu node` drops privileges before the app runs.
+`tini` stays PID 1 so `SIGTERM` still reaches the graceful-shutdown handler.
+
+### Keep it at one machine
+
+SQLite is a single-writer database on a single volume. **Do not scale this app
+past one machine** — two machines writing the same database file will corrupt
+it. `fly.toml` is written for a single machine; leave it that way. If you need
+horizontal scale, move to Postgres first.
+
+### Useful commands
+
+```bash
+fly status                      # machine + volume state
+fly logs                        # live logs
+fly ssh console                 # shell inside the machine
+fly volumes list                # confirm choy_data is attached
+fly secrets list                # confirm JWT_SECRET is set (values hidden)
+```
 
 ---
 
@@ -91,10 +119,14 @@ docker run -d --name choy-chat \
   -e NODE_ENV=production \
   -e JWT_SECRET="$(node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))")" \
   -e ADMIN_USERNAME=choy \
-  -v choy-data:/app/data \
-  -v choy-uploads:/app/uploads \
+  -e ADMIN_PASSWORD='<a strong password>' \
+  -v choy-data:/data \
   choy-chat
 ```
+
+One volume at `/data` holds both the database and the uploads. The entrypoint
+chowns it to `node` on boot, so a fresh named volume works without manual
+`chown`.
 
 Put a TLS-terminating proxy (Caddy, nginx, Traefik) in front. **HTTPS is
 required** for two features: the browser's geolocation API (Live GPS) and
@@ -129,6 +161,7 @@ production.
 
 | Variable | Default | What it does |
 |---|---|---|
+| `DATA_DIR` | `/data` | Directory the entrypoint chowns to `node` on boot. |
 | `DB_PATH` | `data/choy-chat.db` | SQLite file. **Use an absolute path on a mounted volume.** |
 | `UPLOAD_DIR` | `uploads` | Where media is written with the local storage driver. |
 | `UPLOAD_MAX_BYTES` | `26214400` (25 MB) | Largest accepted upload. |
@@ -138,7 +171,10 @@ production.
 | Variable | Default | What it does |
 |---|---|---|
 | `ADMIN_USERNAME` | — | This user is promoted to admin on boot. Use your own CHOY-CHAT username. |
+| `ADMIN_PASSWORD` | demo password | Password for the admin account **only when it is first created**. Ignored once the account exists, so changing it later is not undone by a redeploy. |
+| `ADMIN_EMAIL` | `<username>@example.com` | Email for the created admin account. |
 | `ADMIN_PIN` | — | Optional 4–8 digit PIN required to open the admin dashboard. |
+| `BOOTSTRAP_DEMO_DATA` | `true` | Set `false` for a clean production database with only the admin account. |
 
 ### Supabase (optional — only for cloud media storage)
 
@@ -173,13 +209,9 @@ fine on a host with a volume.
 
 ### Seeding demo data
 
-`npm run seed` creates five demo users and some posts. It is safe to run once
-on an empty database; it does not wipe existing data.
-
-```bash
-# on Render: add it to the build command, or run it from the shell tab
-npm run seed
-```
+Seeding runs automatically at start time, and only when the database is empty.
+It is idempotent, so a redeploy against a persistent volume never touches
+existing data. Set `BOOTSTRAP_DEMO_DATA=false` to skip it entirely.
 
 Demo accounts after seeding: `choy`, `maya`, `juan`, `ana`, `ben` — password
 `password123`. **Change or delete these before letting anyone else use the app.**
